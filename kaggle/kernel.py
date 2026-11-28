@@ -101,7 +101,12 @@ sh("hw", f"{sys.executable} -m coldcap.hw")
 
 out = WORK / "outputs" / "run1"
 if MODE in ("smoke", "train") and RESUME_FROM and not out.exists():
-    sh("resume-copy", f"mkdir -p {out.parent} && cp -r {RESUME_FROM} {out}")
+    # RESUME_FROM may be the attached kernel's folder or the run folder itself.
+    states = sorted(Path(RESUME_FROM).rglob("state.json"))
+    if not states:
+        failures.append(f"no state.json under {RESUME_FROM}")
+        finish()
+    sh("resume-copy", f"mkdir -p {out.parent} && cp -r {states[0].parent} {out}")
 
 if MODE == "smoke":
     # Real group size and pool, few steps: every part working, and how long a step takes.
