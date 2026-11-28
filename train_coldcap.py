@@ -148,7 +148,8 @@ def main():
         step, cursor, baseline = state["step"], state["cursor"], state["baseline"]
         memory.load(state["memory"])
         controller.load(state["controller"])
-        trainer.load(torch.load(out / "trainer.pt", map_location=f"cuda:{train_gpu}"))
+        trainer.load(torch.load(out / "trainer.pt", map_location=f"cuda:{train_gpu}"),
+                     lr=arguments.lr)
         rng.setstate(tuple_state(state["rng"]))
         print(f"resumed at step {step}, alpha {controller.alpha:.3f}, beta {controller.beta:.3f}")
     if state and baseline and baseline.get("rollout") != engine.info:

@@ -142,6 +142,11 @@ class Trainer:
     def state(self):
         return {"optimizer": self.optimizer.state_dict(), "scaler": self.scaler.state_dict()}
 
-    def load(self, state):
+    def load(self, state, lr=None):
+        """Restore optimizer moments; `lr` (if given) overrides the saved learning rate, so a
+        resumed run can be continued with a different one."""
         self.optimizer.load_state_dict(state["optimizer"])
         self.scaler.load_state_dict(state["scaler"])
+        if lr is not None:
+            for group in self.optimizer.param_groups:
+                group["lr"] = lr
