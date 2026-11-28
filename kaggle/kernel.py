@@ -121,6 +121,26 @@ elif MODE == "train":
     hours = min(left, float(asked.group(1))) if asked else left
     extra = re.sub(r"--hours[ =][0-9.]+", "", EXTRA)
     sh("train", f"{sys.executable} train_coldcap.py --out {out} --resume --hours {hours:.2f} {extra}")
+elif MODE == "speed":
+    # Is generation CPU-bound when both GPUs run vLLM at once? Same job (SVAMP, 1 sample,
+    # the real evaluation settings) on GPU 0 alone, then on both GPUs together.
+    job = f"{sys.executable} evaluate.py --benchmarks svamp --samples 1 --dtype float16"
+    sh("cpus", "nproc && lscpu | head -20 && free -g", required=False)
+    sh("speed-alone", f"{job} --out /tmp/speed/alone",
+       env={"CUDA_VISIBLE_DEVICES": "0"}, required=False)
+    sh("speed-both", f"(CUDA_VISIBLE_DEVICES=0 {job} --out /tmp/speed/both0 "
+                     f"> {LOGS}/speed-both0.txt 2>&1; date +%s >> {LOGS}/speed-both0.txt) & "
+                     f"(CUDA_VISIBLE_DEVICES=1 {job} --out /tmp/speed/both1 "
+                     f"> {LOGS}/speed-both1.txt 2>&1; date +%s >> {LOGS}/speed-both1.txt) & date +%s; sleep 240; "
+                     f"for i in 1 2 3; do top -bn1 | head -25; nvidia-smi --query-gpu=index,"
+                     f"utilization.gpu,memory.used --format=csv; sleep 120; done; wait; "
+                     f"while pgrep -f evaluate.py >/dev/null; do sleep 20; done",
+       required=False)
+    sh("speed-results", f"cp /tmp/speed/*/results.json {WORK}/ 2>/dev/null; "
+                        f"for d in /tmp/speed/*; do echo $d; python -c \"import json,sys; "
+                        f"r=json.load(open('$d/results.json'))['results']['svamp']; "
+                        f"print(r['total_output_tokens'], r['mean_output_tokens'])\"; done",
+       required=False)
 elif MODE == "bench":
     sh("bench", f"{sys.executable} kaggle/bench.py --out {WORK}/bench.json {EXTRA}")
 elif MODE == "eval":

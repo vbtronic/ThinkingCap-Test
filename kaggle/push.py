@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("smoke", "train", "eval", "bench"))
+    parser.add_argument("mode", choices=("smoke", "train", "eval", "bench", "speed"))
     parser.add_argument("--user", default="viktorbrunclk")
     parser.add_argument("--slug", help="Kernel name (default: coldcap-<mode>)")
     parser.add_argument("--commit", help="Git commit to run (default: local HEAD)")
