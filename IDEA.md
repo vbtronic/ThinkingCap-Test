@@ -113,8 +113,18 @@ itself on two setups is an A/A calibration of the hardware effect.
 
 ## Results
 
+**Benchmarks** (full evaluation: 2759 questions × 8 samples, base model and LoRA both on a
+Tesla T4, fp16, Triton attention; `compare.py`, 95 % CIs):
+
+| checkpoint | tokens saved | accuracy change | SVAMP | BFCL | MBPP+ | IFEval |
+|---|---|---|---|---|---|---|
+| run 1 ckpt-20 | **42.7 %** [41.5, 43.9] | **−2.70 pp** [−3.34, −2.01] | 61 % / −5.9 | 27–30 % / −1.3 to −4.5 | 44 % / −2.8 | 32 % / +0.2 |
+
+(per benchmark: tokens saved / accuracy change in pp). The budget the controller aims for,
+0.2 points per 1 % saved, would allow −8.5 pp at this saving.
+
 Validation (150 held-out training-style questions × 2 samples, same rollout GPU and seeds as
-the base model). Final benchmark numbers follow once the full evaluation is done.
+the base model):
 
 **Run 1** (no guards, std-scaled advantages; base 0.630 accuracy, 1072 tokens):
 

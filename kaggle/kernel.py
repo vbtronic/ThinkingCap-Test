@@ -122,7 +122,8 @@ elif MODE == "train":
     extra = re.sub(r"--hours[ =][0-9.]+", "", EXTRA)
     sh("train", f"{sys.executable} train_coldcap.py --out {out} --resume --hours {hours:.2f} {extra}")
 elif MODE == "speed":
-    # Is generation CPU-bound when both GPUs run vLLM at once? Same job (SVAMP, 1 sample,
+    # Is generation CPU-bound when both GPUs run vLLM at once? (Wait for the two jobs with
+    # `wait`, never `pgrep -f evaluate.py`: that matches this shell's own command line.) Same job (SVAMP, 1 sample,
     # the real evaluation settings) on GPU 0 alone, then on both GPUs together.
     job = f"{sys.executable} evaluate.py --benchmarks svamp --samples 1 --dtype float16"
     sh("cpus", "nproc && lscpu | head -20 && free -g", required=False)
@@ -133,8 +134,7 @@ elif MODE == "speed":
                      f"(CUDA_VISIBLE_DEVICES=1 {job} --out /tmp/speed/both1 "
                      f"> {LOGS}/speed-both1.txt 2>&1; date +%s >> {LOGS}/speed-both1.txt) & date +%s; sleep 240; "
                      f"for i in 1 2 3; do top -bn1 | head -25; nvidia-smi --query-gpu=index,"
-                     f"utilization.gpu,memory.used --format=csv; sleep 120; done; wait; "
-                     f"while pgrep -f evaluate.py >/dev/null; do sleep 20; done",
+                     f"utilization.gpu,memory.used --format=csv; sleep 120; done; wait",
        required=False)
     sh("speed-results", f"cp /tmp/speed/*/results.json {WORK}/ 2>/dev/null; "
                         f"for d in /tmp/speed/*; do echo $d; python -c \"import json,sys; "
