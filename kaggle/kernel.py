@@ -14,6 +14,7 @@ lands in /kaggle/working (the kernel's Output); the clone, data and caches stay 
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -70,7 +71,10 @@ def sh(name, command, env=None, required=True):
     print(f"\n===== {name}: {command}", flush=True)
     started = time.time()
     with open(LOGS / f"{name}.txt", "w") as log:
-        process = subprocess.Popen(command, shell=True, cwd=SRC if SRC.exists() else None,
+        # Every stage gets a hard deadline: a stuck stage must never hold a session (and the
+        # GPU quota) open. The speed check once waited on itself for 11 hours.
+        process = subprocess.Popen(until_limit(f"bash -c {shlex.quote(command)}"), shell=True,
+                                   cwd=SRC if SRC.exists() else None,
                                    env={**os.environ, **(env or {})}, text=True,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         for line in process.stdout:
@@ -180,8 +184,8 @@ elif MODE == "eval":
                 failures.append(f"eval-{name} skipped (time)")
                 print(f"===== eval-{name}: skipped, session nearly over", flush=True)
                 continue
-            sh(f"eval-{name}", until_limit(f"{sys.executable} eval_pair.py --no-base --adapter {path} "
-                                           f"--out {WORK}/runs/{name} {base_root}"),
+            sh(f"eval-{name}", f"{sys.executable} eval_pair.py --no-base --adapter {path} "
+                               f"--out {WORK}/runs/{name} {base_root}",
                env={"CUDA_VISIBLE_DEVICES": "1"}, required=False)
         code = base.wait()
     print(f"===== eval-base: exit {code} (log in logs/eval-base.txt)", flush=True)
