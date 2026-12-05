@@ -7,7 +7,7 @@ lands in /kaggle/working (the kernel's Output); the clone, data and caches stay 
 
     smoke   a few real-sized steps: checks every moving part and times a step
     train   the real training run (resumes from RESUME_FROM if given)
-    eval    scores the base model (GPU 0) and CHECKPOINT(s) (GPU 1, same card model), compares
+    eval    scores the base model (GPU 0) and CHECKPOINT(s) (GPU 1, then both), compares
     bench   rollout tokens/s per attention backend, base vs LoRA, and one trainer step
 """
 
@@ -17,6 +17,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 
 MODE = "smoke"
@@ -149,16 +150,22 @@ elif MODE == "bench":
     sh("bench", f"{sys.executable} kaggle/bench.py --out {WORK}/bench.json {EXTRA}")
 elif MODE == "eval":
     # CHECKPOINT: comma-separated checkpoint names (ckpt-00020) found under /kaggle/input
-    # (attach the training kernel with --source) or absolute paths. GPU 0 scores the base
-    # model while GPU 1 scores the checkpoints; then each is compared with the base.
+    # (attach the training kernel with --source) or absolute paths. A name may carry the
+    # source kernel in front (coldcap-train3b/ckpt-00040) when several are attached; the
+    # run is then named coldcap-train3b-ckpt-00040, so it cannot collide with another run's
+    # ckpt-00040. GPU 0 scores the base model, GPU 1 the checkpoints; once the base is done
+    # GPU 0 takes checkpoints from the same queue. Then each is compared with the base.
     checkpoints = []
     for name in filter(None, CHECKPOINT.split(",")):
+        where, _, ckpt = name.rpartition("/") if not name.startswith("/") else ("", "", name)
         hits = [Path(name)] if name.startswith("/") else sorted(
-            hit.parent for hit in Path("/kaggle/input").rglob(f"{name}/adapter_model.safetensors"))
+            hit.parent for hit in Path("/kaggle/input").rglob(f"{ckpt}/adapter_model.safetensors")
+            if not where or where in hit.parent.parts)
         if not hits:
             failures.append(f"checkpoint {name} not found")
             finish()
-        checkpoints.append((Path(name).name, hits[0]))
+        label = Path(name).name if name.startswith("/") else name.replace("/", "-")
+        checkpoints.append((label, hits[0]))
         print(f"{name}: {hits[0]}", flush=True)
     base_root = f"--base-root {WORK}/runs/base {EXTRA}"
     if RESUME_FROM:
@@ -170,12 +177,16 @@ elif MODE == "eval":
             finish()
         sh("resume-copy", f"mkdir -p {WORK}/runs && cp -rn {found[0].parent}/. {WORK}/runs/ && "
                           f"find {WORK}/runs -name records.jsonl | xargs wc -l")
-    with open(LOGS / "eval-base.txt", "w") as base_log:
-        base = subprocess.Popen(until_limit(f"{sys.executable} eval_pair.py --base-only {base_root}"),
-                                shell=True,
-                                cwd=SRC, env={**os.environ, "CUDA_VISIBLE_DEVICES": "0"},
-                                stdout=base_log, stderr=subprocess.STDOUT)
-        for name, path in checkpoints:
+    queue = list(checkpoints)
+    lock = threading.Lock()
+
+    def score_checkpoints(gpu):
+        """Take checkpoints off the shared queue until it is empty or time runs short."""
+        while True:
+            with lock:
+                if not queue:
+                    return
+                name, path = queue.pop(0)
             if (WORK / "runs" / name / "results.json").exists():
                 print(f"===== eval-{name}: already scored in an earlier session", flush=True)
                 continue
@@ -186,11 +197,25 @@ elif MODE == "eval":
                 continue
             sh(f"eval-{name}", f"{sys.executable} eval_pair.py --no-base --adapter {path} "
                                f"--out {WORK}/runs/{name} {base_root}",
-               env={"CUDA_VISIBLE_DEVICES": "1"}, required=False)
-        code = base.wait()
-    print(f"===== eval-base: exit {code} (log in logs/eval-base.txt)", flush=True)
-    if code:
-        failures.append("eval-base")
+               env={"CUDA_VISIBLE_DEVICES": str(gpu)}, required=False)
+
+    def score_base_then_checkpoints():
+        with open(LOGS / "eval-base.txt", "w") as base_log:
+            code = subprocess.Popen(
+                until_limit(f"{sys.executable} eval_pair.py --base-only {base_root}"), shell=True,
+                cwd=SRC, env={**os.environ, "CUDA_VISIBLE_DEVICES": "0"},
+                stdout=base_log, stderr=subprocess.STDOUT).wait()
+        print(f"===== eval-base: exit {code} (log in logs/eval-base.txt)", flush=True)
+        if code:
+            failures.append("eval-base")
+            return
+        score_checkpoints(0)
+
+    gpu0 = threading.Thread(target=score_base_then_checkpoints)
+    gpu0.start()
+    score_checkpoints(1)
+    gpu0.join()
+    if "eval-base" in failures:
         finish()
     for name, path in checkpoints:
         sh(f"compare-{name}", f"{sys.executable} eval_pair.py --reuse --adapter {path} "
