@@ -15,9 +15,13 @@ Each step:
   4. reward = 1 + alpha * L_ref / L for a right answer, -beta for a wrong one;
      group-relative advantages; one LoRA update.
 Every --eval-every steps the validation split is answered by the base model (once) and the
-current policy on the same rollout GPU, with the same seeds; the controller moves
-alpha / beta to stay within 0.2 accuracy points per 1% of tokens saved, and a checkpoint
-lands in <out>/ckpt-<step>/ with its numbers.
+current policy on the same rollout GPU, with the same seeds. The pairs are scored like the
+benchmarks (sources weighted equally, pairs the base ran to the cap left out; see
+coldcap.porridge.compare_validation); the controller moves alpha / beta to stay within 0.2
+accuracy points per 1% of tokens saved, with no source losing more than --max-source-drop,
+and a checkpoint lands in <out>/ckpt-<step>/ with its numbers and every validation sample.
+
+    python train_coldcap.py --out outputs/val --validate-only ckpt-a,ckpt-b   # score adapters
 
 GPUs: --train-gpu and --rollout-gpu may name different cards, even different models; each
 side chooses its own precision. By default every GPU generates (the training card shares
@@ -38,7 +42,8 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from coldcap.porridge import (COLD, HOT, ICY, Controller, ControllerConfig, Memory,  # noqa: E402
-                              PorridgeConfig, advantages, floor_length, rewards, thinks)
+                              PorridgeConfig, advantages, compare_validation, floor_length,
+                              rewards, thinks)
 
 BASE_MODEL = "Qwen/Qwen3-0.6B"
 BASE_REVISION = "c1899de289a04d12100db370d81485cdf75e47ca"   # the one evaluate.py pins
@@ -110,6 +115,14 @@ def main():
         return cache[key]
 
     val_ids = [encode(r) for r in val_rows]
+    val_requests = [{"ids": ids, "seed": 10_000 + i * 16 + s,
+                     "key": f"{val_rows[i]['source']}/{i}/{s}"}
+                    for i, ids in enumerate(val_ids) for s in range(arguments.val_samples)]
+    val_keys = sorted(r["key"] for r in val_requests)
+
+    def pairs_with(baseline):
+        """Was this baseline answered on the very questions and seeds validation uses now?"""
+        return bool(baseline) and sorted(x["key"] for x in baseline.get("samples", [])) == val_keys
 
     porridge = PorridgeConfig(**pick(arguments, PorridgeConfig))
     memory = Memory(porridge, seed=arguments.seed)
@@ -152,6 +165,11 @@ def main():
                      lr=arguments.lr)
         rng.setstate(tuple_state(state["rng"]))
         print(f"resumed at step {step}, alpha {controller.alpha:.3f}, beta {controller.beta:.3f}")
+    if baseline and not pairs_with(baseline):
+        # Runs before the paired validation stored no samples, or validated other questions.
+        print("stored baseline does not pair with this validation set: validating the base "
+              "model again", flush=True)
+        baseline = None
     if state and baseline and baseline.get("rollout") != engine.info:
         raise SystemExit(f"Baseline was measured on {baseline.get('rollout')}, rollouts now run on "
                          f"{engine.info}; validation would compare different hardware. "
@@ -168,23 +186,59 @@ def main():
 
     def validate(adapter):
         """Same questions, same seeds, same rollout card: only the weights differ."""
-        requests = [{"ids": ids, "max_tokens": porridge.max_cap, "seed": 10_000 + i * 16 + s}
-                    for i, ids in enumerate(val_ids) for s in range(arguments.val_samples)]
+        requests = [{"ids": r["ids"], "max_tokens": porridge.max_cap, "seed": r["seed"]}
+                    for r in val_requests]
         rows = [row for row in val_rows for _ in range(arguments.val_samples)]
         results = engine.generate(requests, adapter, fixed=True)
         correct, reasoned = grade(rows, results)   # accuracy as evaluate.py would score it
         tokens = [len(r["tokens"]) for r in results]
+        samples = [{"key": q["key"], "source": row["source"], "tokens": n,
+                    "finished": bool(r["finished"]), "correct": ok, "thinks": t}
+                   for q, row, r, n, ok, t in zip(val_requests, rows, results, tokens, correct,
+                                                  reasoned)]
         per_source = {}
-        for row, ok, n in zip(rows, correct, tokens):
-            bucket = per_source.setdefault(row["source"], {"correct": 0, "tokens": 0, "n": 0})
-            bucket["correct"] += ok
-            bucket["tokens"] += n
+        for sample in samples:
+            bucket = per_source.setdefault(sample["source"],
+                                           {"correct": 0, "tokens": 0, "finished": 0, "n": 0})
+            bucket["correct"] += sample["correct"]
+            bucket["tokens"] += sample["tokens"]
+            bucket["finished"] += sample["finished"]
             bucket["n"] += 1
         return {"accuracy": sum(correct) / len(correct), "tokens": sum(tokens) / len(tokens),
                 "thinking": sum(reasoned) / len(reasoned),
-                "per_source": {k: {"accuracy": v["correct"] / v["n"], "tokens": v["tokens"] / v["n"]}
+                "per_source": {k: {"accuracy": v["correct"] / v["n"], "tokens": v["tokens"] / v["n"],
+                                   "finished": v["finished"] / v["n"]}
                                for k, v in per_source.items()},
-                "rollout": engine.info}
+                "rollout": engine.info, "samples": samples}
+
+    def judge(step, current):
+        """Validation result -> the controller's decision, on paired, per-source numbers."""
+        summary = compare_validation(baseline["samples"], current["samples"])
+        thinking = current["thinking"] / max(baseline.get("thinking", 1.0), 1e-9)
+        pooled = 100.0 * (1.0 - current["tokens"] / baseline["tokens"])
+        decision = controller.judge(
+            step, summary["saved_pct"], summary["drop_pp"], thinking, summary["worst_drop_pp"],
+            extra={"accuracy": current["accuracy"], "tokens": current["tokens"],
+                   "pooled_saved_pct": pooled,
+                   "pooled_drop_pp": 100.0 * (baseline["accuracy"] - current["accuracy"])})
+        return summary, decision
+
+    def report(summary, decision, current):
+        for name, e in summary["per_source"].items():
+            line = f"    {name:15s} {e['pairs']:4d} pairs"
+            if e["pairs"]:
+                line += (f"  acc {e['base_accuracy']:.3f} -> {e['accuracy']:.3f} "
+                         f"({-e['drop_pp']:+.1f} pp)  tokens {e['base_tokens']:.0f} -> "
+                         f"{e['tokens']:.0f} ({e['saved_pct']:+.1f}%)")
+            if e["looped"]:
+                line += (f"  | base looped {e['looped']}: policy finished {e['looped_fixed']},"
+                         f" right {e['looped_correct']}")
+            print(line, flush=True)
+        print(f"  val: saved {decision['saved_pct']:+.1f}%, drop {decision['drop_pp']:+.2f} pp "
+              f"(allowed {decision['allowed_pp']:.2f}), worst source {summary['worst_drop_pp']:+.2f} pp,"
+              f" thinking {current['thinking']:.2f}; pooled as before: saved "
+              f"{decision['pooled_saved_pct']:+.1f}%, drop {decision['pooled_drop_pp']:+.2f} pp",
+              flush=True)
 
     def sync():
         """Hand the current LoRA to the rollout engine through a fresh directory."""
@@ -210,6 +264,25 @@ def main():
         validation_seconds = time.time() - deadline_started
         print(f"base: accuracy {baseline['accuracy']:.3f}, tokens {baseline['tokens']:.0f}")
         (out / "baseline.json").write_text(json.dumps(baseline, indent=2))
+
+    if arguments.validate_only:
+        # Score finished adapters on this validation set, nothing trained: tells whether the
+        # validation ranks checkpoints the way the benchmarks do.
+        results = {}
+        for path in arguments.validate_only.split(","):
+            if backend == "hf":
+                restore_adapter(model, Path(path))
+                current = validate(None)
+            else:
+                current = validate(str(Path(path).resolve()))
+            summary, decision = judge(0, current)
+            print(f"\n{path}", flush=True)
+            report(summary, decision, current)
+            results[path] = {"validation": current, "summary": summary, "decision": decision}
+            (out / "validate.json").write_text(json.dumps(
+                {"baseline": baseline, "checkpoints": results}, indent=2))
+        engine.close()
+        return
 
     log = (out / "log.jsonl").open("a")
     adapter = sync() if step else None
@@ -292,18 +365,15 @@ def main():
             else:
                 current = validate(adapter)
             validation_seconds = max(validation_seconds, time.time() - validating)
-            thinking = current["thinking"] / max(baseline.get("thinking", 1.0), 1e-9)
-            decision = controller.observe(step, baseline["accuracy"], baseline["tokens"],
-                                          current["accuracy"], current["tokens"], thinking)
-            print(f"  val: accuracy {current['accuracy']:.3f} (base {baseline['accuracy']:.3f}), "
-                  f"saved {decision['saved_pct']:+.1f}%, drop {decision['drop_pp']:+.2f} pp "
-                  f"(allowed {decision['allowed_pp']:.2f}), thinking {current['thinking']:.2f} "
-                  f"-> alpha {controller.alpha:.3f}, "
-                  f"beta {controller.beta:.3f}", flush=True)
+            summary, decision = judge(step, current)
+            report(summary, decision, current)
+            print(f"  -> {'within budget' if decision['within_budget'] else 'OUT of budget'}, "
+                  f"alpha {controller.alpha:.3f}, beta {controller.beta:.3f}", flush=True)
             checkpoint = out / f"ckpt-{step:05d}"
             model.save_pretrained(checkpoint)
             (checkpoint / "metrics.json").write_text(json.dumps(
-                {"validation": current, "baseline": baseline, "controller": decision}, indent=2))
+                {"validation": current, "baseline": baseline, "summary": summary,
+                 "controller": decision}, indent=2))
             if decision["rollback_to"] is not None and not decision["stop"]:
                 good = out / f"ckpt-{decision['rollback_to']:05d}"
                 restore_adapter(model, good)
@@ -417,8 +487,11 @@ def parse_arguments():
                    help="Comma-separated subset of gsm8k,skywork,commonsense_qa,arc_easy")
     # validation
     p.add_argument("--eval-every", type=int, default=10)
-    p.add_argument("--val-per-source", type=int, default=50)
+    # 50 per source x 2 seeds left a confidence interval of about +-5 points.
+    p.add_argument("--val-per-source", type=int, default=100)
     p.add_argument("--val-samples", type=int, default=2)
+    p.add_argument("--validate-only", help="Comma-separated adapter folders: validate them "
+                   "against the base model and stop (no training)")
     # porridge (None = the dataclass default)
     p.add_argument("--cold-pass", type=float)
     p.add_argument("--icy-spread", type=float)
@@ -436,6 +509,8 @@ def parse_arguments():
     p.add_argument("--slack", type=float)
     p.add_argument("--min-thinking", type=float, help="Share of replies that must still reason (vs base)")
     p.add_argument("--max-rollbacks", type=int, help="Returns to the last good checkpoint before stopping")
+    p.add_argument("--max-source-drop", type=float,
+                   help="Accuracy points no single validation source may lose")
     return p.parse_args()
 
 

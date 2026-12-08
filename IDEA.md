@@ -85,10 +85,14 @@ half explores prompts not seen yet, to find new cold ones.
 
 ### 4. Adaptive controller
 
-Every 10 steps the same 150 validation questions (held out from the training sets, fixed seeds)
-are answered by the current policy on the same rollout GPU on which the base model was measured.
-The controller compares with the target ratio of the test — at most **0.2 accuracy points per
-1 % of tokens saved** (+ a noise margin):
+Every 10 steps the same 300 validation questions (100 per source, held out from the training
+sets, 2 fixed seeds each) are answered by the current policy on the same rollout GPU on which
+the base model was measured. Base and policy answers are **paired** by question and seed and
+scored the way the benchmarks are: every source counts the same, tokens saved is a geometric
+mean over sources. Pairs on which the base model ran to the token cap are left out of both
+numbers and reported apart (see *Validation ≠ benchmarks* below). The controller compares with
+the target ratio of the test — at most **0.2 accuracy points per 1 % of tokens saved** (+ a
+noise margin) — and no single source may lose more than 3 points:
 
 - within budget → increase `α` (push for shorter), relax `β`;
 - over budget → decrease `α`, increase `β` (wrong answers cost more);
@@ -119,6 +123,8 @@ Tesla T4, fp16, Triton attention; `compare.py`, 95 % CIs):
 | checkpoint | tokens saved | accuracy change | SVAMP | BFCL | MBPP+ | IFEval |
 |---|---|---|---|---|---|---|
 | run 1 ckpt-20 | **42.7 %** [41.5, 43.9] | **−2.70 pp** [−3.34, −2.01] | 61 % / −5.9 | 27–30 % / −1.3 to −4.5 | 44 % / −2.8 | 32 % / +0.2 |
+| run 1 ckpt-10 | 22.9 % [21.6, 24.1] | −1.21 pp [−1.75, −0.59] | 35 % / −1.4 | 13–16 % / +0.2 to −2.1 | 23 % / −1.9 | 17 % / −0.7 |
+| run 3 ckpt-20 | 13.8 % [12.5, 15.0] | −0.38 pp [−0.93, +0.22] | 23 % / −0.4 | 8–12 % / −0.1 to −0.8 | 8 % / −0.4 | 13 % / −0.3 |
 
 (per benchmark: tokens saved / accuracy change in pp). The budget the controller aims for,
 0.2 points per 1 % saved, would allow −8.5 pp at this saving.
@@ -166,6 +172,13 @@ the base model):
   choice); the benchmarks add code, function calls and instruction following. On a small
   benchmark smoke, run 1's ckpt-30 lost 9 points while validation said +3: the shortening
   transfers, the accuracy does not always. Earlier checkpoints are the safer picks.
+  Worse, the old pooled validation measured mostly **loops**: the base model answers gsm8k in
+  2254 tokens on average (70 % of all validation tokens) at 0.51 accuracy, because it often
+  runs to the cap. A policy that only stops looping looks like a large saving *and* an accuracy
+  gain. Run 3's ckpt-20 showed 42 % saved / +9 pp on validation but 13.8 % on the benchmarks,
+  where the base rarely loops (0–3 % of answers, 8 % on MBPP+). The source without loops
+  tracked the benchmarks best: arc_easy saved 28 / 53 / 15 % for run 1 ckpt-10 / ckpt-20 /
+  run 3 ckpt-20, the benchmarks 23 / 43 / 14 %. Hence the paired validation above.
 - **Evaluation is the real cost on a T4.** With Triton attention (FlashInfer fails on the T4)
   a full 8-sample run of one LoRA took 10.9 h, and the base model, which thinks longer, would
   need more than a 12 h Kaggle session. `evaluate.py --resume` now continues a run cut off by

@@ -9,6 +9,8 @@ lands in /kaggle/working (the kernel's Output); the clone, data and caches stay 
     train   the real training run (resumes from RESUME_FROM if given)
     eval    scores the base model (GPU 0) and CHECKPOINT(s) (GPU 1, then both), compares
     bench   rollout tokens/s per attention backend, base vs LoRA, and one trainer step
+    val     the training validation only, base vs CHECKPOINT(s): does it rank them like the
+            benchmarks? (~1 h for four checkpoints instead of ~10 h each)
 """
 
 import os
@@ -25,7 +27,7 @@ COMMIT = "main"
 REPO = "https://github.com/vbtronic/ThinkingCap-Test.git"
 EXTRA = ""            # extra flags for train_coldcap.py / eval_pair.py
 RESUME_FROM = ""      # train: .../outputs/run1 to continue; eval: a folder whose runs/ to finish
-CHECKPOINT = ""       # for MODE=eval: ckpt names under /kaggle/input, comma-separated
+CHECKPOINT = ""       # for MODE=eval/val: ckpt names under /kaggle/input, comma-separated
 BUDGET_H = ""         # GPU quota left (hours): stop, checkpoint and save before it runs out
 
 # vLLM on a T4 picks FlashInfer attention, which JIT-compiles CUDA code at start-up and fails
@@ -59,6 +61,7 @@ SRC = Path("/tmp/coldcap")
 LOGS = WORK / "logs"
 LOGS.mkdir(parents=True, exist_ok=True)
 failures = []
+stopped = []          # stages the session deadline cut short: their output resumes next time
 
 
 def until_limit(command):
@@ -83,14 +86,23 @@ def sh(name, command, env=None, required=True):
             log.write(line)
         code = process.wait()
     print(f"===== {name}: exit {code} after {time.time() - started:.0f}s", flush=True)
-    if code:
+    if code == 124:
+        # `timeout` hit the deadline: planned, not a bug. Kaggle used to report the whole
+        # session as failed when an eval was merely cut off with its records saved.
+        stopped.append(name)
+    elif code:
         failures.append(name)
         if required:
             finish()
 
 
 def finish():
-    (WORK / "STATUS.txt").write_text("FAILED: " + ", ".join(failures) if failures else "OK")
+    status = []
+    if failures:
+        status.append("FAILED: " + ", ".join(failures))
+    if stopped:
+        status.append("STOPPED AT DEADLINE (resumable): " + ", ".join(stopped))
+    (WORK / "STATUS.txt").write_text("; ".join(status) or "OK")
     print("\nSTATUS:", (WORK / "STATUS.txt").read_text(), flush=True)
     sys.exit(1 if failures else 0)
 
@@ -103,6 +115,27 @@ sh("install", f"{sys.executable} -m pip install -q uv && "
               f"print(torch.__version__, vllm.__version__, transformers.__version__, peft.__version__)'")
 sh("data", f"{sys.executable} utils/train/prepare_data.py && {sys.executable} utils/eval/benchmarks.py")
 sh("hw", f"{sys.executable} -m coldcap.hw")
+
+
+def find_checkpoints():
+    """CHECKPOINT -> [(run name, adapter folder)]. Names are found under /kaggle/input (attach
+    the training kernel with --source) or are absolute paths. A name may carry the source
+    kernel in front (coldcap-train3b/ckpt-00040) when several are attached; the run is then
+    named coldcap-train3b-ckpt-00040, so it cannot collide with another run's ckpt-00040."""
+    checkpoints = []
+    for name in filter(None, CHECKPOINT.split(",")):
+        where, _, ckpt = name.rpartition("/") if not name.startswith("/") else ("", "", name)
+        hits = [Path(name)] if name.startswith("/") else sorted(
+            hit.parent for hit in Path("/kaggle/input").rglob(f"{ckpt}/adapter_model.safetensors")
+            if not where or where in hit.parent.parts)
+        if not hits:
+            failures.append(f"checkpoint {name} not found")
+            finish()
+        label = Path(name).name if name.startswith("/") else name.replace("/", "-")
+        checkpoints.append((label, hits[0]))
+        print(f"{name}: {hits[0]}", flush=True)
+    return checkpoints
+
 
 out = WORK / "outputs" / "run1"
 if MODE in ("smoke", "train") and RESUME_FROM and not out.exists():
@@ -149,24 +182,9 @@ elif MODE == "speed":
 elif MODE == "bench":
     sh("bench", f"{sys.executable} kaggle/bench.py --out {WORK}/bench.json {EXTRA}")
 elif MODE == "eval":
-    # CHECKPOINT: comma-separated checkpoint names (ckpt-00020) found under /kaggle/input
-    # (attach the training kernel with --source) or absolute paths. A name may carry the
-    # source kernel in front (coldcap-train3b/ckpt-00040) when several are attached; the
-    # run is then named coldcap-train3b-ckpt-00040, so it cannot collide with another run's
-    # ckpt-00040. GPU 0 scores the base model, GPU 1 the checkpoints; once the base is done
-    # GPU 0 takes checkpoints from the same queue. Then each is compared with the base.
-    checkpoints = []
-    for name in filter(None, CHECKPOINT.split(",")):
-        where, _, ckpt = name.rpartition("/") if not name.startswith("/") else ("", "", name)
-        hits = [Path(name)] if name.startswith("/") else sorted(
-            hit.parent for hit in Path("/kaggle/input").rglob(f"{ckpt}/adapter_model.safetensors")
-            if not where or where in hit.parent.parts)
-        if not hits:
-            failures.append(f"checkpoint {name} not found")
-            finish()
-        label = Path(name).name if name.startswith("/") else name.replace("/", "-")
-        checkpoints.append((label, hits[0]))
-        print(f"{name}: {hits[0]}", flush=True)
+    # GPU 0 scores the base model, GPU 1 the checkpoints (see find_checkpoints); once the
+    # base is done GPU 0 takes checkpoints from the same queue. Then each is compared.
+    checkpoints = find_checkpoints()
     base_root = f"--base-root {WORK}/runs/base {EXTRA}"
     if RESUME_FROM:
         # Runs an earlier session cut off: their records.jsonl are continued, not redone.
@@ -192,7 +210,7 @@ elif MODE == "eval":
                 continue
             # Not worth starting with little time left; an unfinished one resumes next session.
             if time.time() - STARTED > (SESSION_H - 1.0) * 3600:
-                failures.append(f"eval-{name} skipped (time)")
+                stopped.append(f"eval-{name} (not started)")
                 print(f"===== eval-{name}: skipped, session nearly over", flush=True)
                 continue
             sh(f"eval-{name}", f"{sys.executable} eval_pair.py --no-base --adapter {path} "
@@ -207,7 +225,7 @@ elif MODE == "eval":
                 stdout=base_log, stderr=subprocess.STDOUT).wait()
         print(f"===== eval-base: exit {code} (log in logs/eval-base.txt)", flush=True)
         if code:
-            failures.append("eval-base")
+            (stopped if code == 124 else failures).append("eval-base")
             return
         score_checkpoints(0)
 
@@ -215,12 +233,20 @@ elif MODE == "eval":
     gpu0.start()
     score_checkpoints(1)
     gpu0.join()
-    if "eval-base" in failures:
+    if "eval-base" in failures + stopped:
         finish()
     for name, path in checkpoints:
+        if not (WORK / "runs" / name / "results.json").exists():
+            print(f"===== compare-{name}: not scored to the end yet, nothing to compare",
+                  flush=True)
+            continue
         sh(f"compare-{name}", f"{sys.executable} eval_pair.py --reuse --adapter {path} "
                               f"--out {WORK}/runs/{name} {base_root}",
            env={"CUDA_VISIBLE_DEVICES": "0"}, required=False)
+elif MODE == "val":
+    paths = ",".join(str(path) for _, path in find_checkpoints())
+    sh("val", f"{sys.executable} train_coldcap.py --out {WORK}/outputs/val "
+              f"--validate-only {paths} {EXTRA}")
 else:
     failures.append(f"unknown MODE {MODE}")
 

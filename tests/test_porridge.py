@@ -1,12 +1,12 @@
 # Copyright 2026 Viktor Brunclík
 # SPDX-License-Identifier: Apache-2.0
-"""Rules of coldcap/porridge.py: temperature, rewards, early ejection, controller."""
+"""Rules of coldcap/porridge.py: temperature, rewards, early ejection, controller, validation."""
 
 import unittest
 
 from coldcap.porridge import (COLD, HOT, ICY, Controller, ControllerConfig, Memory,
-                              PorridgeConfig, advantages, floor_length, rewards, temperature,
-                              thinks)
+                              PorridgeConfig, advantages, compare_validation, floor_length,
+                              rewards, temperature, thinks)
 
 
 class Temperature(unittest.TestCase):
@@ -142,6 +142,55 @@ class Advantages(unittest.TestCase):
         memory.update(1, [1, 1, 1, 1], [800, 900, 1000, 1100], step=0)
         memory.update(1, [1, 1, 1, 1], [20, 900, 1000, 1100], step=1)
         self.assertEqual(memory.cap(1), 400)
+
+
+def sample(key, source, tokens, finished=True, correct=1):
+    return {"key": key, "source": source, "tokens": tokens, "finished": finished,
+            "correct": correct}
+
+
+class Validation(unittest.TestCase):
+    def test_a_policy_that_only_stops_looping_saves_nothing(self):
+        # What run 3 did: the base loops to the cap on half of gsm8k, the policy finishes
+        # those and is right, the rest is unchanged. The pooled numbers called that a big
+        # saving and an accuracy gain; paired, it is neither.
+        base = [sample("g1", "gsm8k", 4096, finished=False, correct=0),
+                sample("g2", "gsm8k", 500), sample("a1", "arc", 300)]
+        policy = [sample("g1", "gsm8k", 600), sample("g2", "gsm8k", 500),
+                  sample("a1", "arc", 300)]
+        summary = compare_validation(base, policy)
+        self.assertAlmostEqual(summary["saved_pct"], 0.0)
+        self.assertAlmostEqual(summary["drop_pp"], 0.0)
+        self.assertEqual(summary["per_source"]["gsm8k"]["looped"], 1)
+        self.assertEqual(summary["per_source"]["gsm8k"]["looped_correct"], 1)
+
+    def test_sources_count_the_same_and_saving_is_a_geometric_mean(self):
+        # A long source no longer outweighs a short one: halving gsm8k (2000 tokens) and
+        # leaving arc (300) alone is 1 - sqrt(0.5) saved, not 1 - 1300/2300.
+        base = [sample("g", "gsm8k", 2000), sample("a", "arc", 300)]
+        policy = [sample("g", "gsm8k", 1000), sample("a", "arc", 300)]
+        self.assertAlmostEqual(compare_validation(base, policy)["saved_pct"],
+                               100 * (1 - 0.5 ** 0.5))
+
+    def test_worst_source_is_reported(self):
+        base = [sample(f"g{i}", "gsm8k", 500, correct=0) for i in range(4)] + \
+               [sample(f"c{i}", "csqa", 300) for i in range(4)]
+        policy = [sample(f"g{i}", "gsm8k", 400) for i in range(4)] + \
+                 [sample(f"c{i}", "csqa", 200, correct=int(i > 0)) for i in range(4)]
+        summary = compare_validation(base, policy)
+        self.assertAlmostEqual(summary["worst_drop_pp"], 25.0)
+        self.assertAlmostEqual(summary["drop_pp"], (-100.0 + 25.0) / 2)
+
+    def test_samples_must_pair_up(self):
+        with self.assertRaises(ValueError):
+            compare_validation([sample("a", "arc", 300)], [sample("b", "arc", 300)])
+
+    def test_one_source_losing_too_much_is_out_of_budget(self):
+        controller = Controller(ControllerConfig(max_source_drop=3.0))
+        record = controller.judge(10, saved_pct=30.0, drop_pp=-5.0, worst_drop_pp=8.0)
+        self.assertFalse(record["within_budget"])
+        record = controller.judge(20, saved_pct=30.0, drop_pp=1.0, worst_drop_pp=2.0)
+        self.assertTrue(record["within_budget"])
 
 
 if __name__ == "__main__":
