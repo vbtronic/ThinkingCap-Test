@@ -181,6 +181,21 @@ class Validation(unittest.TestCase):
         self.assertAlmostEqual(summary["worst_drop_pp"], 25.0)
         self.assertAlmostEqual(summary["drop_pp"], (-100.0 + 25.0) / 2)
 
+    def test_excluded_source_gain_does_not_hide_a_loss(self):
+        # What coldcap-val showed: gsm8k (trained on) gains, csqa loses; the mean drop must
+        # see only the csqa loss, while gsm8k still counts for tokens and the worst source.
+        base = [sample(f"g{i}", "gsm8k", 500, correct=0) for i in range(4)] + \
+               [sample(f"c{i}", "csqa", 300) for i in range(4)]
+        policy = [sample(f"g{i}", "gsm8k", 250) for i in range(4)] + \
+                 [sample(f"c{i}", "csqa", 300, correct=int(i > 0)) for i in range(4)]
+        summary = compare_validation(base, policy, drop_exclude={"gsm8k"})
+        self.assertAlmostEqual(summary["drop_pp"], 25.0)
+        self.assertAlmostEqual(summary["worst_drop_pp"], 25.0)
+        self.assertAlmostEqual(summary["saved_pct"], 100 * (1 - 0.5 ** 0.5))
+        # Excluding every source falls back to all of them.
+        everything = compare_validation(base, policy, drop_exclude={"gsm8k", "csqa"})
+        self.assertAlmostEqual(everything["drop_pp"], (-100.0 + 25.0) / 2)
+
     def test_samples_must_pair_up(self):
         with self.assertRaises(ValueError):
             compare_validation([sample("a", "arc", 300)], [sample("b", "arc", 300)])

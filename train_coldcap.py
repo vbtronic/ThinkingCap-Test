@@ -129,7 +129,14 @@ def main():
     controller = Controller(ControllerConfig(**pick(arguments, ControllerConfig)))
     state_path = out / "state.json"
     state = json.loads(state_path.read_text()) if arguments.resume and state_path.exists() else None
-    adapter_dir = out / "latest" if state else None
+    # A new run may start from another run's adapter (--init-adapter); a resumed run always
+    # continues from its own latest weights.
+    adapter_dir = out / "latest" if state else (Path(arguments.init_adapter)
+                                                if arguments.init_adapter else None)
+    if adapter_dir and not (adapter_dir / "adapter_model.safetensors").exists():
+        raise SystemExit(f"no adapter in {adapter_dir}")
+    if not state and arguments.init_adapter:
+        print(f"starting from adapter {adapter_dir}", flush=True)
 
     # The rollout engine goes first: on a shared card vLLM must claim its share of memory
     # before the trainer fragments it.
@@ -213,7 +220,8 @@ def main():
 
     def judge(step, current):
         """Validation result -> the controller's decision, on paired, per-source numbers."""
-        summary = compare_validation(baseline["samples"], current["samples"])
+        summary = compare_validation(baseline["samples"], current["samples"],
+                                     drop_exclude=set(filter(None, arguments.val_drop_exclude.split(","))))
         thinking = current["thinking"] / max(baseline.get("thinking", 1.0), 1e-9)
         pooled = 100.0 * (1.0 - current["tokens"] / baseline["tokens"])
         decision = controller.judge(
@@ -285,7 +293,7 @@ def main():
         return
 
     log = (out / "log.jsonl").open("a")
-    adapter = sync() if step else None
+    adapter = sync() if step or adapter_dir else None
     while step < arguments.steps:
         started = time.time()
         groups, stats = [], {"generated": 0, "generated_tokens": 0, "skipped": 0,
@@ -490,6 +498,10 @@ def parse_arguments():
     # 50 per source x 2 seeds left a confidence interval of about +-5 points.
     p.add_argument("--val-per-source", type=int, default=100)
     p.add_argument("--val-samples", type=int, default=2)
+    p.add_argument("--val-drop-exclude", default="gsm8k",
+                   help="Validation sources left out of the mean accuracy drop (still in the "
+                        "token saving and the worst-source check): in-distribution ones")
+    p.add_argument("--init-adapter", help="Start a new run from this LoRA adapter folder")
     p.add_argument("--validate-only", help="Comma-separated adapter folders: validate them "
                    "against the base model and stop (no training)")
     # porridge (None = the dataclass default)

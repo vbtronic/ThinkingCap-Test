@@ -288,13 +288,17 @@ class Controller:
         self.last_good, self.rollbacks = state.get("last_good"), state.get("rollbacks", 0)
 
 
-def compare_validation(base, policy):
+def compare_validation(base, policy, drop_exclude=()):
     """Score a validation run against the base model's, pair by pair.
 
     Both are lists of samples {"key", "source", "tokens", "finished", "correct"}; `key` names
     the (question, seed) pair and must match one to one. Returns the competition-style
     summary over the pairs the base finished, per source and overall, plus how many pairs
-    the base looped on (ran to the cap) and what the policy did with them."""
+    the base looped on (ran to the cap) and what the policy did with them.
+
+    Sources in `drop_exclude` still count towards the token saving and the worst source's
+    drop, but not towards the mean drop: an in-distribution source (gsm8k, which training
+    draws from) gains accuracy the benchmarks never see, and would hide a loss elsewhere."""
     by_key = {s["key"]: s for s in base}
     if len(by_key) != len(base) or {s["key"] for s in policy} != set(by_key):
         raise ValueError("validation samples do not pair up with the base model's")
@@ -303,7 +307,7 @@ def compare_validation(base, policy):
         b = by_key[p["key"]]
         bucket = sources.setdefault(b["source"], {"pairs": [], "looped": []})
         bucket["looped" if not b["finished"] else "pairs"].append((b, p))
-    per_source, ratios, drops = {}, [], []
+    per_source, ratios, drops, mean_drops = {}, [], [], []
     for name in sorted(sources):
         pairs, looped = sources[name]["pairs"], sources[name]["looped"]
         entry = {"pairs": len(pairs), "looped": len(looped),
@@ -320,9 +324,12 @@ def compare_validation(base, policy):
                          drop_pp=100.0 * (base_acc - acc))
             ratios.append(max(ratio, 1e-9))
             drops.append(entry["drop_pp"])
+            if name not in drop_exclude:
+                mean_drops.append(entry["drop_pp"])
         per_source[name] = entry
     if not ratios:
         raise ValueError("the base model finished no validation pair")
     geomean = math.exp(sum(math.log(r) for r in ratios) / len(ratios))
-    return {"saved_pct": 100.0 * (1.0 - geomean), "drop_pp": sum(drops) / len(drops),
+    mean_drops = mean_drops or drops
+    return {"saved_pct": 100.0 * (1.0 - geomean), "drop_pp": sum(mean_drops) / len(mean_drops),
             "worst_drop_pp": max(drops), "per_source": per_source}
