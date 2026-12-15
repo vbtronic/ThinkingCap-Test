@@ -129,6 +129,11 @@ Tesla T4, fp16, Triton attention; `compare.py`, 95 % CIs):
 (per benchmark: tokens saved / accuracy change in pp). The budget the controller aims for,
 0.2 points per 1 % saved, would allow −8.5 pp at this saving.
 
+**Run 3 ckpt-20 is the best checkpoint so far.** It saves 13.8 % of the tokens, and the accuracy
+change's interval covers zero on the average and on every benchmark: the evaluation cannot
+tell its accuracy from the base model's. The run 1 checkpoints save more, but their accuracy
+losses are real (intervals below zero).
+
 Validation (150 held-out training-style questions × 2 samples, same rollout GPU and seeds as
 the base model):
 
@@ -150,6 +155,35 @@ the base model):
 | ckpt-30 | 83 % | +7 pp | |
 | ckpt-35 | 88 % | +1 pp | |
 | ckpt-40 → 51 | 95–97 % | −12 to −25 pp | collapse again, controller reacted too late |
+
+**Paired validation** (the current one: 100 questions per source × 2 samples, paired with the
+base model's answers to the same seeds, pairs where the base looped left out, sources
+weighted equally). Checked against the benchmarks on the three scored checkpoints:
+
+| checkpoint | val: saved | arc_easy / csqa / gsm8k saved | val: worst source (csqa) | benchmarks |
+|---|---|---|---|---|
+| run 1 ckpt-20 | 65 % | 55 / 63 / 75 % | −7.0 pp | 42.7 % / −2.70 pp |
+| run 1 ckpt-10 | 42 % | 31 / 39 / 53 % | −4.0 pp | 22.9 % / −1.21 pp |
+| run 3 ckpt-20 | 32 % | 18 / 34 / 42 % | −1.0 pp | 13.8 % / −0.38 pp |
+
+The saving ranks the checkpoints like the benchmarks do but overstates it 1.5–2.3×. The mean
+accuracy change does not: gsm8k, which training draws from, gains 16–23 pp on every
+checkpoint, which the benchmarks never see. The worst source's drop ranks them exactly. So the
+mean drop now leaves gsm8k out (`--val-drop-exclude`), and no source may lose more than 3 pp.
+
+**Run 5** (from run 3's ckpt-20, `--init-adapter`, judged by the paired validation; base
+0.588, 1072 tokens; 45 steps in 10.5 h on 2 × T4):
+
+| checkpoint | val: saved | worst source | notes |
+|---|---|---|---|
+| ckpt-10 | 28.7 % | 0.0 pp | |
+| ckpt-20 | 28.2 % | −6.0 pp (csqa) | over budget, rolled back to ckpt-10 |
+| ckpt-30 | 27.8 % | −2.0 pp | |
+| ckpt-40 | 21.2 % | 0.0 pp | |
+| ckpt-45 | 16.8 % | −2.5 pp | gsm8k now longer than the base |
+
+Run 5 did not improve on its starting point: once the controller held accuracy, the saving
+drifted back down. Not scored on the benchmarks.
 
 ## What worked, what didn't
 
