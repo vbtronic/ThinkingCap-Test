@@ -150,7 +150,7 @@ def parse_arguments():
                         help="Precision for vLLM. auto keeps the model's bf16 where the GPU has "
                              "it and falls back to float16 elsewhere (T4, V100). Score the base "
                              "model and your checkpoint with the same card and dtype; compare.py "
-                             "refuses runs whose dtype differs")
+                             "notes when they differ")
     arguments = parser.parse_args()
     # Pin the base model unless the user named their own: a default run should
     # be reproducible without anyone having to know the commit. Their weights

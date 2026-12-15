@@ -11,6 +11,11 @@ is spent on them. Each answer is rewarded relative to the shortest correct answe
 question, and a controller tunes the length pressure to stay within the test's budget of
 0.2 accuracy points per 1 % of tokens saved. Full description: [IDEA.md](IDEA.md).
 
+**Result** (full evaluation, Tesla T4, fp16, base model scored the same way): the submitted LoRA
+(run 1 ckpt-20) generates **42.7 %** fewer tokens [41.5, 43.9] at **−2.70** accuracy points
+[−3.34, −2.01]; two more checkpoints trace the curve down to 13.8 % / −0.38 pp. Details in
+[IDEA.md](IDEA.md#results).
+
 ## Repository layout
 
 | path | what |

@@ -129,10 +129,15 @@ Tesla T4, fp16, Triton attention; `compare.py`, 95 % CIs):
 (per benchmark: tokens saved / accuracy change in pp). The budget the controller aims for,
 0.2 points per 1 % saved, would allow −8.5 pp at this saving.
 
-**Run 3 ckpt-20 is the best checkpoint so far.** It saves 13.8 % of the tokens, and the accuracy
-change's interval covers zero on the average and on every benchmark: the evaluation cannot
-tell its accuracy from the base model's. The run 1 checkpoints save more, but their accuracy
-losses are real (intervals below zero).
+**Run 1 ckpt-20 is the submitted checkpoint.** The test's guide for a good result is a
+shortening of more than 20 % that gives up no more than about 0.2 accuracy points per 1 % of
+tokens saved. Run 1 ckpt-20 saves 42.7 % for −2.70 pp, about a third of the −8.5 pp the guide
+allows; run 1 ckpt-10 (22.9 % / −1.21 pp of 4.6 allowed) also meets it. Run 3 ckpt-20 is the
+cautious end of the curve: its accuracy change cannot be told from zero, but at 13.8 % it
+shortens by less than 20 %. The three checkpoints are sent as points on the length–accuracy
+curve; run 1 ckpt-20 still thinks on every benchmark (a `<think>` block of 20+ tokens in
+99.9–100 % of replies, as the base model) and loses most on SVAMP (−5.9 pp), least on IFEval
+(+0.2 pp).
 
 Validation (150 held-out training-style questions × 2 samples, same rollout GPU and seeds as
 the base model):
