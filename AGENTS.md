@@ -50,8 +50,7 @@ The Kaggle kernel clones the repo from GitHub at the pushed commit — push befo
 - New files start with `# Copyright 2026 Viktor Brunclík` and `# SPDX-License-Identifier: Apache-2.0`.
   Modified BottleCapAI files keep their copyright and get a "Modified … by Viktor Brunclík" line.
   Do not edit `LICENSE`; list attributions in `NOTICE`.
-- Code, comments, docs for the submission (`README.md`, `IDEA.md`) in English. Talk to the
-  author in Czech.
+- Code, comments, docs for the submission (`README.md`, `IDEA.md`) in English.
 - Never commit secrets (Kaggle token lives in `~/.kaggle/access_token`), data (`data/`,
   `questions/`), runs (`runs/`, `outputs/`).
 - Commit messages: imperative summary line, a short body with the why.
