@@ -139,10 +139,16 @@ curve; run 1 ckpt-20 still thinks on every benchmark (a `<think>` block of 20+ t
 99.9–100 % of replies, as the base model) and loses most on SVAMP (−5.9 pp), least on IFEval
 (+0.2 pp).
 
-Validation (150 held-out training-style questions × 2 samples, same rollout GPU and seeds as
-the base model):
+**Validation during training.** The controller needs a signal every 10 steps, and a benchmark
+run takes ~11 h on a T4, so training is steered by a quick validation on held-out questions of
+the training kind. Runs 1–4 used its first, *pooled* version (150 questions × 2 samples, all
+tokens and answers pooled), which turned out to be misleading: it counted the base model's
+loops on gsm8k as savings and accuracy gains (see *Validation ≠ benchmarks* below). The tables
+for runs 1–4 are therefore the record of what the controller saw and why it decided as it did,
+**not results**; only the benchmark table above is. Run 5 used the paired validation that
+replaced it.
 
-**Run 1** (no guards, std-scaled advantages; base 0.630 accuracy, 1072 tokens):
+**Run 1** (old pooled validation; no guards, std-scaled advantages; base 0.630 accuracy, 1072 tokens):
 
 | checkpoint | tokens saved | accuracy change | notes |
 |---|---|---|---|
@@ -151,7 +157,7 @@ the base model):
 | ckpt-30 | 85 % | +3 pp | 30-question benchmark smoke: 66 % saved, −9 pp |
 | ckpt-40 → 400 | ~98 % | −18 pp | collapse: `<think>Final answer: X</think>` |
 
-**Run 2** (thinking guard, floor, controller thinking rule; still std-scaled; base 0.613, 1075):
+**Run 2** (old pooled validation; thinking guard, floor, controller thinking rule; still std-scaled; base 0.613, 1075):
 
 | checkpoint | tokens saved | accuracy change | notes |
 |---|---|---|---|
@@ -160,6 +166,29 @@ the base model):
 | ckpt-30 | 83 % | +7 pp | |
 | ckpt-35 | 88 % | +1 pp | |
 | ckpt-40 → 51 | 95–97 % | −12 to −25 pp | collapse again, controller reacted too late |
+
+**Run 3** (old pooled validation; unscaled advantages, KL anchor 0.04, rollback to the last good
+checkpoint; base 0.647, ~1060 tokens):
+
+| checkpoint | tokens saved | accuracy change | notes |
+|---|---|---|---|
+| ckpt-10 | 30 % | +9 pp | |
+| ckpt-20 | 42 % | +9 pp | benchmarks: 13.8 % / −0.38 pp |
+| ckpt-30 / 40 | 33 / 34 % | +6 / +8 pp | ckpt-40 partly benchmarked: ~8–19 % saved |
+| ckpt-50 | 5 % | −6 pp | over budget, rolled back to ckpt-40 |
+| ckpt-55 | 26 % | +7 pp | |
+
+No collapse any more, but no progress after step 20 either.
+
+**Run 4** (run 3 resumed from step 55 with a higher learning rate, `--lr 5e-5`; 17 steps in 5.3 h):
+
+| checkpoint | tokens saved | accuracy change | notes |
+|---|---|---|---|
+| ckpt-60 | 12 % | −4 pp | over budget, rolled back to ckpt-55 |
+| ckpt-70 | −25 % (longer) | −20 pp | over budget, rolled back to ckpt-55 |
+| ckpt-72 | 23 % | +5 pp | |
+
+The higher learning rate only made the steps unstable; not benchmarked.
 
 **Paired validation** (the current one: 100 questions per source × 2 samples, paired with the
 base model's answers to the same seeds, pairs where the base looped left out, sources
