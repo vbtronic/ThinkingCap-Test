@@ -12,7 +12,9 @@ shorter at the same accuracy. Task and rules: `TASK.md`. Method: `IDEA.md`. Over
 - Never train on the evaluation benchmarks (SVAMP, BFCL, MBPP+, IFEval) or anything derived
   from them. Training data comes from `data/train.jsonl` (`utils/train/prepare_data.py`).
 - Do not change evaluation settings: prompts, sampling (`utils/eval/recipe.py`), token caps,
-  `PROMPT_BUDGET`, seeds. Precision (`--dtype`) may differ only if the baseline uses the same.
+  `PROMPT_BUDGET`, seeds. Precision (`--dtype`) may be fp16 instead of bf16 (e.g. on a T4); a
+  result counts only against a baseline scored on the same card and dtype. `compare.py` still
+  compares runs from different setups (with a note), but that difference includes the hardware.
 - The model must stay ~0.6B, think before answering, and load in stock Transformers and vLLM
   (no custom model code).
 - Shortening must live in the weights, not in a prompt.
