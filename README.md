@@ -16,6 +16,9 @@ question, and a controller tunes the length pressure to stay within the test's b
 [−3.34, −2.01]; two more checkpoints trace the curve down to 13.8 % / −0.38 pp. Details in
 [IDEA.md](IDEA.md#results).
 
+The LoRA weights (the submitted checkpoint and the two curve points) are on Hugging Face:
+[vbtronic/coldcap-qwen3-0.6b-lora](https://huggingface.co/vbtronic/coldcap-qwen3-0.6b-lora).
+
 ## Repository layout
 
 | path | what |
