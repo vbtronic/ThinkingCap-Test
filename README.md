@@ -3,6 +3,8 @@
 A submission to the [BottleCapAI ThinkingCap Test](https://github.com/BottleCapAI/ThinkingCap-Test):
 make **Qwen3-0.6B** generate fewer tokens (thinking included) while keeping its accuracy.
 The task, rules and evaluation are described in [TASK.md](TASK.md) (the original README).
+ColdCap is an independent submission, not affiliated with or endorsed by BottleCapAI;
+ThinkingCap and BottleCap are their names.
 
 **ColdCap** trains a LoRA with GRPO, but only on *cold porridge*: questions the model already
 solves reliably yet sometimes answers with far more thinking than it needs. Hard and medium
