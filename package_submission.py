@@ -24,7 +24,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent
 LIMIT = 500 * 1024 * 1024
-ADAPTER_FILES = ("adapter_model.safetensors", "adapter_config.json", "metrics.json")
+# results.json / comparison.json are copied when a checkpoint folder has them, so every
+# point on the curve carries its own benchmark numbers.
+ADAPTER_FILES = ("adapter_model.safetensors", "adapter_config.json", "metrics.json",
+                 "results.json", "comparison.json")
 GITHUB = "https://github.com/vbtronic/ThinkingCap-Test"
 
 
@@ -94,7 +97,8 @@ def main():
             "|---|---|",
             "| `adapter_model.safetensors`, `adapter_config.json` | best LoRA (rank 16) |",
             "| `metrics.json` | its validation numbers during training |",
-            "| `other-checkpoints/` | more points on the length / accuracy curve: "
+            "| `other-checkpoints/` | more points on the length / accuracy curve, each with its "
+            "own `results.json` and `comparison.json` where scored: "
             + (", ".join(others) or "none") + " |",
             "| `results.json` | `evaluate.py` output for the best LoRA |",
             "| `comparison.json` | the comparison with the base model scored on the same setup |",
